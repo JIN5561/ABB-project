@@ -1,0 +1,226 @@
+MODULE PersistentSocketModule
+  
+  ! =========================================================================
+  ! === ?? ?? ? ?? ?? ===
+  ! =========================================================================
+  CONST num PORT_NUMBER := 2400;
+  
+  VAR socketdev client_socket;
+  
+  ! ?? ??? ???? ?? ??
+  VAR bool is_connected := FALSE;
+  
+  ! =========================================================================
+  ! === ?? ?? ???? ===
+  ! =========================================================================
+  PROC CommMain()
+    VAR socketdev server_socket;
+    VAR string str_water;
+    VAR string str_ice;
+    VAR string str_coffee;
+    VAR string str_milk;
+    VAR string str_icetea;
+    VAR num water;
+    VAR num ice;
+    VAR num coffee;
+    VAR num milk;
+    VAR num icetea;
+    VAR string ack_water := "sendwater";
+    VAR string ack_ice := "sendice";
+    VAR string ack_coffee := "sendcoffee";
+    VAR string ack_milk := "sendmilk";
+    VAR string ack_icetea := "sendicetea";
+    VAR string handshake_send := "send";
+    VAR string handshake_response;
+    VAR string complete_message := "complete";
+    VAR string error_message := "error";
+    VAR bool handshake_successful;
+    VAR bool data_reception_successful;
+    VAR bool store_successful;
+    VAR num handshake_retry_count := 0;
+    
+    ! num_ordered_count? ?? ??? ??? ???? ??? ??
+     
+    
+    WHILE TRUE DO
+      IF NOT is_connected THEN
+        SocketCreate server_socket;
+        SocketBind server_socket, "192.168.3.2", PORT_NUMBER;
+
+        IF ERRNO = 0 THEN
+          SocketListen server_socket;
+        ENDIF
+
+        IF ERRNO <> 0 THEN
+          WaitTime 1;
+          ExitCycle;
+        ENDIF
+
+        SocketAccept server_socket, client_socket \Time:=10000;
+        
+        SocketClose server_socket;
+
+        is_connected := ERRNO = 0;
+      ENDIF
+
+      IF is_connected THEN
+        WHILE is_connected DO
+          handshake_retry_count := 0;
+          handshake_successful := FALSE;
+          
+          WHILE NOT handshake_successful AND is_connected DO
+            IF handshake_retry_count >= 5 THEN
+              is_connected := FALSE;
+              ExitCycle;
+            ENDIF
+            rehand:
+            SocketSend client_socket, \Str:=handshake_send;
+            SocketReceive client_socket, \Str:=handshake_response \Time:=5;
+   
+            ! ????? ???? ERRNO? ???? ?? ??? ????
+            IF ERRNO <> 0 THEN
+              is_connected := FALSE;
+              ExitCycle;
+            ENDIF
+            
+            IF handshake_response = "ready" THEN
+              handshake_successful := TRUE;
+            ELSEIF handshake_response = "wait" THEN
+                handshake_successful := FALSE;
+                WaitTime 3;
+                GOTO rehand;
+            ELSE
+              handshake_retry_count := handshake_retry_count + 1;
+              WaitTime 3;
+            ENDIF
+          ENDWHILE
+
+          IF NOT handshake_successful THEN
+            SocketClose client_socket;
+            ExitCycle;
+          ENDIF
+
+          data_reception_successful := FALSE;
+          WHILE NOT data_reception_successful AND is_connected DO
+            ReceiveWithRetry ack_water, "water", str_water, is_connected;
+            IF NOT is_connected THEN BREAK; ENDIF
+            water := numb(str_water);
+
+            ReceiveWithRetry ack_ice, "ice", str_ice, is_connected;
+            IF NOT is_connected THEN BREAK; ENDIF
+            ice := numb(str_ice);
+
+            ReceiveWithRetry ack_coffee, "coffee", str_coffee, is_connected;
+            IF NOT is_connected THEN BREAK; ENDIF
+            coffee := numb(str_coffee);
+
+            ReceiveWithRetry ack_milk, "milk", str_milk, is_connected;
+            IF NOT is_connected THEN BREAK; ENDIF
+            milk := numb(str_milk);
+
+            ReceiveWithRetry ack_icetea, "icetea", str_icetea, is_connected;
+            IF NOT is_connected THEN BREAK; ENDIF
+            icetea := numb(str_icetea);
+
+            IF water = 9999 OR ice = 9999 OR coffee = 9999 OR milk = 9999 OR icetea = 9999 THEN
+              WaitTime 1;
+            ELSE
+              data_reception_successful := TRUE;
+            ENDIF
+          ENDWHILE
+
+          IF data_reception_successful THEN
+            ! num_ordered ??? ?? ??? ???? ??? ??
+            ! ?? ??? ???? ???? ??
+            StoreReceivedOrder water, ice, coffee, milk, icetea, store_successful;
+
+            IF store_successful THEN
+              SocketSend client_socket, \Str:=complete_message;
+            ELSE
+              SocketSend client_socket, \Str:=error_message;
+            ENDIF
+          ENDIF
+          
+          WaitTime 0.1;
+        ENDWHILE
+        
+        SocketClose client_socket;
+      ENDIF
+    ENDWHILE
+  ENDPROC
+
+  ! =========================================================================
+  ! === ????: StoreReceivedOrder ===
+  ! =========================================================================
+  ! ? ????? ?? ??? ??? ??? num_ordered ??? ???? ?
+  PROC StoreReceivedOrder(num water, num ice, num coffee, num milk, num iced_tea, INOUT bool success)
+    VAR num nRowIndex := 0;
+    nRowIndex:=num_ordered_count + 1;
+    IF num_ordered_count < 100 THEN
+      num_ordered{nRowIndex,1} := water;
+      num_ordered{nRowIndex,2} := ice;
+      num_ordered{nRowIndex,3} := coffee;
+      num_ordered{nRowIndex,4} := milk;
+      num_ordered{nRowIndex,5} := iced_tea;
+
+      num_ordered{nRowIndex,6} := 1;
+
+      num_ordered_count := num_ordered_count + 1;
+
+      success := TRUE;
+    ELSE
+      success := FALSE;
+    ENDIF
+  ENDPROC
+
+
+  ! =========================================================================
+  ! === ????: ReceiveWithRetry (??? ??) ===
+  ! =========================================================================
+  PROC ReceiveWithRetry(string ack_message, string data_name, INOUT string str_data, INOUT bool success)
+    VAR num retry_count := 0;
+    
+    WHILE retry_count < 5 DO
+      SocketSend client_socket, \Str:=ack_message;
+      SocketReceive client_socket, \Str:=str_data \Time:=2;
+
+      IF ERRNO = 0 THEN
+        success := TRUE;
+        RETURN;
+      ELSEIF ERRNO = 20 THEN
+        retry_count := retry_count + 1;
+        WaitTime 1;
+      ELSEIF ERRNO = 41581 THEN
+        success := FALSE;
+        RETURN;
+      ELSE
+        success := FALSE;
+        RETURN;
+      ENDIF
+    ENDWHILE
+
+    success := FALSE;
+    RETURN;
+  ENDPROC
+
+  ! =========================================================================
+  ! === ??: numb ===
+  ! =========================================================================
+  FUNC num numb(string str)
+    IF str = "1" THEN
+      RETURN 1;
+    ELSEIF str = "2" THEN
+      RETURN 2;
+    ELSEIF str = "3" THEN
+      RETURN 3;
+    ELSEIF str = "4" THEN
+      RETURN 4;
+    ELSEIF str = "5" THEN
+      RETURN 5;
+    ELSEIF str = "0" THEN
+      RETURN 0;
+    ELSE
+      RETURN 9999;
+    ENDIF
+  ENDFUNC
+ENDMODULE
